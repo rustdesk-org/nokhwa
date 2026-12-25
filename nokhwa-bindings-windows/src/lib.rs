@@ -480,11 +480,15 @@ pub mod wmf {
         Some(control_id)
     }
 
+    struct MediaFoundationGuard;
+
     pub struct MediaFoundationDevice {
         is_open: Cell<bool>,
         device_specifier: CameraInfo,
         device_format: CameraFormat,
         source_reader: IMFSourceReader,
+        // Fields drop in declaration order. Release the reader before MFShutdown and CoUninitialize.
+        _mf_guard: MediaFoundationGuard,
     }
 
     impl MediaFoundationDevice {
@@ -561,14 +565,14 @@ pub mod wmf {
                         }
                     };
 
-                    // increment refcnt
-                    CAMERA_REFCNT.store(CAMERA_REFCNT.load(Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    CAMERA_REFCNT.fetch_add(1, Ordering::SeqCst);
 
                     Ok(MediaFoundationDevice {
                         is_open: Cell::new(false),
                         device_specifier: device_descriptor,
                         device_format: CameraFormat::default(),
                         source_reader,
+                        _mf_guard: MediaFoundationGuard,
                     })
                 }
                 CameraIndex::String(s) => {
@@ -1277,15 +1281,17 @@ pub mod wmf {
                     .Flush(MEDIA_FOUNDATION_FIRST_VIDEO_STREAM)
                     .is_ok()
                 {}
+            }
+        }
+    }
 
-                // decrement refcnt
-                if CAMERA_REFCNT.load(Ordering::SeqCst) > 0 {
-                    CAMERA_REFCNT.store(CAMERA_REFCNT.load(Ordering::SeqCst) - 1, Ordering::SeqCst);
-                }
-                if CAMERA_REFCNT.load(Ordering::SeqCst) == 0 {
-                    #[allow(clippy::let_underscore_drop)]
-                    let _ = de_initialize_mf();
-                }
+    impl Drop for MediaFoundationGuard {
+        fn drop(&mut self) {
+            if CAMERA_REFCNT.fetch_sub(1, Ordering::SeqCst) != 1 {
+                return;
+            }
+            if let Err(error) = de_initialize_mf() {
+                eprintln!("Failed to shut down Media Foundation: {error}");
             }
         }
     }
