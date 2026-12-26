@@ -43,7 +43,7 @@ pub mod wmf {
     use std::{
         borrow::Cow,
         cell::Cell,
-        mem::MaybeUninit,
+        mem::{ManuallyDrop, MaybeUninit},
         sync::{
             atomic::{AtomicBool, AtomicUsize, Ordering},
             Arc,
@@ -484,7 +484,7 @@ pub mod wmf {
         is_open: Cell<bool>,
         device_specifier: CameraInfo,
         device_format: CameraFormat,
-        source_reader: IMFSourceReader,
+        source_reader: ManuallyDrop<IMFSourceReader>,
     }
 
     impl MediaFoundationDevice {
@@ -568,7 +568,7 @@ pub mod wmf {
                         is_open: Cell::new(false),
                         device_specifier: device_descriptor,
                         device_format: CameraFormat::default(),
-                        source_reader,
+                        source_reader: ManuallyDrop::new(source_reader),
                     })
                 }
                 CameraIndex::String(s) => {
@@ -1277,6 +1277,11 @@ pub mod wmf {
                     .Flush(MEDIA_FOUNDATION_FIRST_VIDEO_STREAM)
                     .is_ok()
                 {}
+
+                // Before the shutdown below: releasing the reader makes FrameServerClient.dll call
+                // MFShutdown. If that ends the process's last use of COM, COM unloads the DLL while
+                // its code is still on the stack, and the call returns into unmapped memory.
+                ManuallyDrop::drop(&mut self.source_reader);
 
                 // decrement refcnt
                 if CAMERA_REFCNT.load(Ordering::SeqCst) > 0 {
